@@ -1,46 +1,56 @@
 import requests
+import json
+import time
 from typing import List, Optional, Dict, Any
 from .models import HealthStatus, EpochInfo, MinerInfo, Balance, TransferResponse, AttestationResponse
 from .exceptions import APIError, AuthenticationError, InsufficientBalanceError, VMDetectedError
+from .wallet import Wallet
 
 class RustChainClient:
     """
-    Client for interacting with the RustChain node API.
+    Official Python SDK for the RustChain Proof-of-Antiquity network.
     """
-    def __init__(self, base_url: str = "https://50.28.86.131", verify_ssl: bool = False):
+    def __init__(self, base_url: str = "https://50.28.86.131", verify_ssl: bool = False, timeout: int = 15):
         self.base_url = base_url.rstrip('/')
         self.verify_ssl = verify_ssl
+        self.timeout = timeout
         self.session = requests.Session()
         
-        # Suppress insecure request warnings if verify_ssl is False
         if not verify_ssl:
             import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     def _request(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
         url = f"{self.base_url}{endpoint}"
+        if 'timeout' not in kwargs:
+            kwargs['timeout'] = self.timeout
+            
         try:
             response = self.session.request(method, url, verify=self.verify_ssl, **kwargs)
-            response.raise_for_status()
+            
+            # Handle error responses with detailed JSON info
+            if not response.ok:
+                try:
+                    error_data = response.json()
+                    error_code = error_data.get('error')
+                    detail = error_data.get('details') or error_data.get('message')
+                    
+                    if error_code == 'VM_DETECTED':
+                        raise VMDetectedError(f"Attestation failed: {detail}", code=error_code, detail=detail)
+                    elif error_code == 'INVALID_SIGNATURE':
+                        raise AuthenticationError("Invalid signature provided")
+                    elif error_code == 'INSUFFICIENT_BALANCE':
+                        raise InsufficientBalanceError("Insufficient RTC balance for transfer")
+                    elif error_code == 'REPLAY_DETECTED':
+                        raise APIError(f"Replay attack detected: {detail}", code=error_code)
+                    
+                    raise APIError(f"API Error ({response.status_code}): {error_code or response.text}", code=error_code, detail=detail)
+                except (ValueError, AttributeError):
+                    response.raise_for_status()
+
             return response.json()
-        except requests.exceptions.HTTPError as e:
-            try:
-                error_data = response.json()
-                error_code = error_data.get('error')
-                detail = error_data.get('detail') or error_data.get('check_failed')
-                
-                if error_code == 'VM_DETECTED':
-                    raise VMDetectedError(f"Attestation failed: {detail}", code=error_code, detail=detail)
-                elif error_code == 'INVALID_SIGNATURE':
-                    raise AuthenticationError("Invalid signature provided")
-                elif error_code == 'INSUFFICIENT_BALANCE':
-                    raise InsufficientBalanceError("Insufficient RTC balance for transfer")
-                
-                raise APIError(f"API Error: {error_code or e}", code=error_code, detail=detail)
-            except (ValueError, AttributeError):
-                raise APIError(f"HTTP Error: {e}")
-        except Exception as e:
-            raise APIError(f"Request failed: {e}")
+        except requests.exceptions.RequestException as e:
+            raise APIError(f"Connection failed: {e}")
 
     def health(self) -> HealthStatus:
         """Check node health and version."""
@@ -63,29 +73,54 @@ class RustChainClient:
         data = self._request("GET", "/wallet/balance", params=params)
         return Balance(**data)
 
-    def transfer(self, from_id: str, to_id: str, amount_i64: int, nonce: int, signature: str) -> TransferResponse:
+    def transfer(self, wallet: Wallet, to_address: str, amount_rtc: float, memo: str = "") -> TransferResponse:
         """
-        Transfer RTC to another wallet.
-        Requires an Ed25519 signature of the transfer payload.
+        Sign and execute a transfer of RTC.
+        This method handles local signing, nonce generation, and payload formatting.
         """
-        payload = {
-            "from": from_id,
-            "to": to_id,
-            "amount_i64": amount_i64,
-            "nonce": nonce,
-            "signature": signature
+        nonce = int(time.time() * 1000) # Millisecond nonce
+        
+        # Format required by /wallet/transfer/signed
+        tx_data = {
+            "from": wallet.address,
+            "to": to_address,
+            "amount": amount_rtc,
+            "memo": memo,
+            "nonce": str(nonce)
         }
+        
+        # Canonical JSON string for signing
+        message = json.dumps(tx_data, sort_keys=True, separators=(",", ":")).encode()
+        signature = wallet.sign(message)
+        
+        payload = {
+            "from_address": wallet.address,
+            "to_address": to_address,
+            "amount_rtc": amount_rtc,
+            "nonce": nonce,
+            "signature": signature,
+            "public_key": wallet.public_key_hex,
+            "memo": memo
+        }
+        
         data = self._request("POST", "/wallet/transfer/signed", json=payload)
         return TransferResponse(**data)
 
-    def submit_attestation(self, miner_id: str, fingerprint: Dict[str, Any], signature: str) -> AttestationResponse:
+    def submit_attestation(self, wallet: Wallet, device_info: Dict[str, Any], fingerprint: Dict[str, Any]) -> AttestationResponse:
         """
         Submit hardware fingerprint for epoch enrollment.
         """
+        # Re-using the same signature logic if needed, or custom per API
         payload = {
-            "miner_id": miner_id,
+            "miner_id": wallet.address,
+            "device": device_info,
             "fingerprint": fingerprint,
-            "signature": signature
+            "public_key": wallet.public_key_hex
         }
+        
+        # Signing the entire payload as a string
+        message = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        payload["signature"] = wallet.sign(message)
+        
         data = self._request("POST", "/attest/submit", json=payload)
         return AttestationResponse(**data)

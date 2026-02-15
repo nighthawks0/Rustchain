@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.8"
 dependencies = [
     "requests>=2.25.0",
+    "pynacl>=1.4.0",
 ]
 authors = [
     {name = "nighthawks", email = "night@example.com"},
