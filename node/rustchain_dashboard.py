@@ -218,7 +218,10 @@ DASHBOARD_HTML = """
                             <td class="green">${m.balance.toFixed(6)} RTC</td>
                             <td class="mono">${m.last_seen}</td>
                             <td class="blue">${m.age_on_network || 'New'}</td>
-                            <td><span class="badge badge-active pulse">ACTIVE</span></td>
+                            <td>
+                                <span class="badge badge-active pulse">ACTIVE</span>
+                                ${m.fingerprint_passed ? '<span class="badge badge-active">🛡️ POA OK</span>' : '<span class="badge badge-retro">⚠️ VM/SPOOF</span>'}
+                            </td>
                         </tr>
                     `).join('');
 
@@ -471,7 +474,8 @@ def api_stats():
                     e.weight,
                     b.balance_rtc,
                     MAX(a.ts_ok) as last_attest,
-                    MIN(a.ts_ok) as first_attest
+                    MIN(a.ts_ok) as first_attest,
+                    a.fingerprint_passed
                 FROM epoch_enroll e
                 LEFT JOIN balances b ON e.miner_pk = b.miner_pk
                 LEFT JOIN miner_attest_recent a ON e.miner_pk = a.miner
@@ -488,6 +492,7 @@ def api_stats():
                 balance = miner[2] or 0.0
                 last_seen = miner[3] or int(time.time())
                 first_seen = miner[4]
+                fingerprint_passed = bool(miner[5])
 
                 # Determine tier from weight
                 if weight >= 3.0:
@@ -519,7 +524,8 @@ def api_stats():
                     'balance': balance,
                     'arch': arch,
                     'last_seen': last_seen_str,
-                    'age_on_network': age_on_network
+                    'age_on_network': age_on_network,
+                    'fingerprint_passed': fingerprint_passed
                 })
 
             # Get recent epoch activity

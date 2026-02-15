@@ -116,7 +116,7 @@ def compare_entropy_profiles(stored: Dict, current: Dict) -> Tuple[bool, float, 
     similarity = 1.0 - avg_diff
     
     # Only reject if STABLE fields (cache, non-volatile) exceed tolerance
-    if hard_fails >= 2:  # Multiple stable fields differ = likely spoof
+    if hard_fails >= 1:  # SECURITY HARDENING: Any stable field mismatch is a rejection
         return False, similarity, f'entropy_mismatch:{differences}'
     elif differences:
         return True, similarity, f'entropy_drift:{differences}'  # Flag but accept

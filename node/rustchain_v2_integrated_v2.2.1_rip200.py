@@ -1688,15 +1688,13 @@ def submit_attestation():
         if blocked_row:
             return jsonify({"ok": False, "error": "wallet_blocked", "reason": blocked_row[0]}), 403
 
-    # SECURITY: Hardware binding check v2.0 (serial + entropy validation)
-    serial = device.get('serial_number') or device.get('serial') or signals.get('serial')
-    cores = device.get('cores', 1)
-    arch = device.get('arch') or device.get('device_arch', 'modern')
-    macs = signals.get('macs', [])
+    # SECURITY: Hardware binding check v2.0 (unfold legacy path into v2 logic)
+    mac_str = ','.join(sorted(macs)) if macs else ''
+    effective_serial = serial or f"MAC_BOND:{mac_str}"
     
-    if HW_BINDING_V2 and serial:
+    if HW_BINDING_V2:
         hw_ok, hw_msg, hw_details = bind_hardware_v2(
-            serial=serial,
+            serial=effective_serial,
             wallet=miner,
             arch=arch,
             cores=cores,
@@ -1705,6 +1703,7 @@ def submit_attestation():
         )
         if not hw_ok:
             print(f"[HW_BIND_V2] REJECTED: {miner} - {hw_msg}: {hw_details}")
+            # If it's a known binding but different wallet, return 409
             return jsonify({
                 "ok": False,
                 "error": hw_msg,
@@ -1713,7 +1712,7 @@ def submit_attestation():
             }), 409
         print(f"[HW_BIND_V2] OK: {miner} - {hw_msg}")
     else:
-        # Legacy binding check (for miners not yet sending serial)
+        # Legacy fallback (only if v2 module failed to load)
         hw_ok, hw_msg, bound_wallet = _check_hardware_binding(miner, device, signals, source_ip=client_ip)
         if not hw_ok:
             print(f"[HW_BINDING] REJECTED: {miner} trying to use hardware bound to {bound_wallet}")
